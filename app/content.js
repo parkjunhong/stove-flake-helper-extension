@@ -16,16 +16,28 @@
 
 (() => {
   /**
-   * 현재 '한번 더' 뽑기 루프가 실행 중인지 나타내는 상태 플래그입니다.
+   * 현재 실행 중인 작업 루프 여부 플래그입니다.
    * @type {boolean}
    */
   let isRunning = false;
+
+  /**
+   * 현재 실행 중인 작업 모드('capsule' | 'mission' | null)입니다.
+   * @type {'capsule' | 'mission' | null}
+   */
+  let activeMode = null;
 
   /**
    * 사용자가 대화창을 닫거나 확장 프로그램 중단 버튼을 눌렀는지 나타내는 플래그입니다.
    * @type {boolean}
    */
   let isUserStopped = false;
+
+  /**
+   * 종료 후 상태 뱃지 제거를 예약하는 타이머 핸들입니다.
+   * @type {number | null}
+   */
+  let badgeRemoveTimer = null;
 
   /**
    * 문자열에서 공백과 특수문자를 제거하고 언어 문자 및 숫자만 추출합니다.
@@ -43,9 +55,15 @@
    * @param {string} text - 표시할 상태 문구
    * @param {string} [borderColor='#2196f3'] - 상태 강조 색상
    * @param {boolean} [finished=false] - 작업 완료 및 종료 여부
+   * @param {'capsule' | 'mission' | null} [mode=activeMode] - 작업 모드 식별자
    * @returns {void}
    */
-  const updateStatus = (text, borderColor = '#2196f3', finished = false) => {
+  const updateStatus = (text, borderColor = '#2196f3', finished = false, mode = activeMode) => {
+    if (badgeRemoveTimer) {
+      clearTimeout(badgeRemoveTimer);
+      badgeRemoveTimer = null;
+    }
+
     /**
      * 페이지 우측 상단 상태 뱃지 요소입니다.
      * @type {HTMLElement | null}
@@ -66,6 +84,7 @@
     try {
       chrome.runtime.sendMessage({
         type: 'STATUS_UPDATE',
+        mode,
         text,
         color: borderColor,
         finished
@@ -541,6 +560,7 @@
   const executeAutoDraw = async (drawAmount, totalClicks) => {
     if (isRunning) return;
     isRunning = true;
+    activeMode = 'capsule';
     isUserStopped = false;
 
     /**
@@ -784,13 +804,256 @@
       updateStatus('[오류 발생] ' + (error.message || error), '#f44336', true);
     } finally {
       isRunning = false;
-      setTimeout(() => {
+      activeMode = null;
+      badgeRemoveTimer = setTimeout(() => {
         /**
          * 종료 후 제거할 상태 뱃지 요소입니다.
          * @type {HTMLElement | null}
          */
         const badge = document.getElementById('stove-draw-badge');
         if (badge) badge.remove();
+        badgeRemoveTimer = null;
+      }, isUserStopped ? 1500 : 4000);
+    }
+  };
+
+  /**
+   * 화면에 노출된 활성 상태의 '미션하기' 버튼을 DOM 순서대로 모두 탐색합니다.
+   *
+   * @returns {HTMLElement[]} 클릭 가능한 '미션하기' 버튼 배열
+   */
+  const findMissionButtons = () => {
+    /**
+     * 표준 대화형 태그 후보 목록입니다.
+     * @type {HTMLElement[]}
+     */
+    const interactiveCandidates = Array.from(document.querySelectorAll("button, a, [role='button']"));
+    const uniqueTargets = [];
+    const seen = new Set();
+
+    for (const el of interactiveCandidates) {
+      if (!isElementVisible(el) || isElementDisabled(el)) continue;
+      if (cleanText(el.innerText || el.textContent) !== '미션하기') continue;
+
+      const target = el.closest("button, a, [role='button']") || el;
+      if (!seen.has(target)) {
+        seen.add(target);
+        uniqueTargets.push(target);
+      }
+    }
+
+    if (uniqueTargets.length > 0) {
+      return uniqueTargets;
+    }
+
+    // 표준 버튼 태그가 아닌 커스텀 요소(div, span)로 구현된 경우 보조 탐색
+    const fallbackCandidates = Array.from(document.querySelectorAll('div, span'));
+    for (const el of fallbackCandidates) {
+      if (!isElementVisible(el) || isElementDisabled(el)) continue;
+      if (cleanText(el.innerText || el.textContent) !== '미션하기') continue;
+
+      // 동일 텍스트를 가진 자식이 있는 상위 래퍼는 제외하고 최하위 요소만 선택
+      const hasMatchingChild = Array.from(el.children).some(
+        (child) => cleanText(child.innerText || child.textContent) === '미션하기'
+      );
+      if (hasMatchingChild) continue;
+
+      const target = el.closest("button, a, [role='button']") || el;
+      if (!seen.has(target)) {
+        seen.add(target);
+        uniqueTargets.push(target);
+      }
+    }
+
+    return uniqueTargets;
+  };
+
+  /**
+   * 미션 버튼이 속한 미션 카드 행의 고유 식별 텍스트 키를 추출합니다.
+   * DOM 리렌더링 발생 시 이미 클릭한 미션을 중복 클릭하지 않도록 보조 식별에 사용합니다.
+   *
+   * @param {HTMLElement | null} button - 미션하기 버튼 요소
+   * @returns {string | null} 카드 식별 키 또는 null
+   */
+  const getMissionCardKey = (button) => {
+    if (!button) return null;
+
+    let current = button.parentElement;
+    let depth = 0;
+
+    while (current && current !== document.body && depth < 6) {
+      const cleaned = cleanText(current.innerText || current.textContent);
+      if (cleaned.length >= 15 && cleaned.length <= 300) {
+        return cleaned.replace(/미션하기/g, '');
+      }
+      current = current.parentElement;
+      depth++;
+    }
+
+    return null;
+  };
+
+  /**
+   * 데일리 미션 페이지에서 'N/M 데일리 미션 달성' 현황 및 활성 '미션하기' 버튼 수를 조회합니다.
+   *
+   * @returns {{ completed: number | null, total: number | null, availableCount: number, isRunning: boolean }} 데일리 미션 상태 객체
+   */
+  const getDailyMissionStatus = () => {
+    const bodyText = document.body.innerText || '';
+    const matchBefore = bodyText.match(/(\d+)\s*\/\s*(\d+)\s*데일리\s*미션\s*달성/);
+    const matchAfter = bodyText.match(/데일리\s*미션\s*달성[\s|:·-]*(\d+)\s*\/\s*(\d+)/);
+    const match = matchBefore || matchAfter;
+
+    const availableCount = findMissionButtons().length;
+
+    if (match) {
+      return {
+        completed: parseInt(match[1], 10),
+        total: parseInt(match[2], 10),
+        availableCount,
+        isRunning: isRunning && activeMode === 'mission'
+      };
+    }
+
+    return {
+      completed: null,
+      total: null,
+      availableCount,
+      isRunning: isRunning && activeMode === 'mission'
+    };
+  };
+
+  /**
+   * 사용자 중단 요청을 감지하면서 지정된 밀리초 동안 대기합니다.
+   *
+   * @param {number} ms - 대기 시간(밀리초)
+   * @returns {Promise<boolean>} 정상 대기 완료 시 true, 중단 시 false
+   */
+  const waitWithCancel = (ms) => {
+    return new Promise((resolve) => {
+      const startedAt = Date.now();
+      const checkInterval = setInterval(() => {
+        if (isUserStopped) {
+          clearInterval(checkInterval);
+          resolve(false);
+          return;
+        }
+        if (Date.now() - startedAt >= ms) {
+          clearInterval(checkInterval);
+          resolve(true);
+        }
+      }, 100);
+    });
+  };
+
+  /**
+   * 데일리 미션 페이지에서 지정된 개수만큼 '미션하기' 버튼을 1초 간격으로 순차 클릭합니다.
+   *
+   * @param {number} targetCount - 클릭할 미션 개수 (기본 6개)
+   * @returns {Promise<void>} 실행 완료 프로미스
+   *
+   * @async
+   */
+  const executeDailyMissions = async (targetCount) => {
+    if (isRunning) return;
+    isRunning = true;
+    activeMode = 'mission';
+    isUserStopped = false;
+
+    const requestedCount = Math.max(1, Number(targetCount) || 6);
+
+    try {
+      const initialButtons = findMissionButtons();
+      if (initialButtons.length === 0) {
+        updateStatus("[종료] 클릭 가능한 '미션하기' 버튼을 찾을 수 없습니다.", '#ff9800', true, 'mission');
+        return;
+      }
+
+      const totalToClick = Math.min(requestedCount, initialButtons.length);
+      const clickedElements = new WeakSet();
+      const clickedCardKeys = new Set();
+      let completed = 0;
+
+      for (let i = 0; i < totalToClick; i++) {
+        if (isUserStopped) {
+          updateStatus('[종료] 데일리 미션 참가가 중단되었습니다 (' + completed + '회 완료)', '#2196f3', true, 'mission');
+          return;
+        }
+
+        let targetBtn = initialButtons[i];
+        const isSnapshotValid =
+          targetBtn &&
+          document.contains(targetBtn) &&
+          isElementVisible(targetBtn) &&
+          !isElementDisabled(targetBtn) &&
+          cleanText(targetBtn.innerText || targetBtn.textContent) === '미션하기' &&
+          !clickedElements.has(targetBtn);
+
+        if (!isSnapshotValid) {
+          const freshButtons = findMissionButtons();
+          targetBtn =
+            freshButtons.find((btn) => {
+              if (clickedElements.has(btn)) return false;
+              const key = getMissionCardKey(btn);
+              return !key || !clickedCardKeys.has(key);
+            }) || null;
+        }
+
+        if (!targetBtn) {
+          break;
+        }
+
+        try {
+          targetBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } catch (e) {
+          // 스크롤 불가 환경 무시
+        }
+
+        const cardKey = getMissionCardKey(targetBtn);
+        clickedElements.add(targetBtn);
+        if (cardKey) {
+          clickedCardKeys.add(cardKey);
+        }
+
+        triggerClick(targetBtn);
+        completed++;
+
+        updateStatus(
+          '[진행 중] 데일리 미션 참가하기 (' + completed + ' / ' + totalToClick + '회)',
+          '#4caf50',
+          false,
+          'mission'
+        );
+
+        if (i < totalToClick - 1) {
+          const keepGoing = await waitWithCancel(1000);
+          if (!keepGoing || isUserStopped) {
+            updateStatus('[종료] 데일리 미션 참가가 중단되었습니다 (' + completed + '회 완료)', '#2196f3', true, 'mission');
+            return;
+          }
+        }
+      }
+
+      if (completed < requestedCount) {
+        updateStatus(
+          '[완료] 데일리 미션 ' + completed + '개 클릭 완료 (요청 ' + requestedCount + '개 중 감지 ' + completed + '개)',
+          '#2196f3',
+          true,
+          'mission'
+        );
+      } else {
+        updateStatus('[완료] 데일리 미션 ' + completed + '개 클릭을 모두 완료했습니다!', '#2196f3', true, 'mission');
+      }
+    } catch (error) {
+      console.error(error);
+      updateStatus('[오류 발생] ' + (error.message || error), '#f44336', true, 'mission');
+    } finally {
+      isRunning = false;
+      activeMode = null;
+      badgeRemoveTimer = setTimeout(() => {
+        const badge = document.getElementById('stove-draw-badge');
+        if (badge) badge.remove();
+        badgeRemoveTimer = null;
       }, isUserStopped ? 1500 : 4000);
     }
   };
@@ -818,7 +1081,7 @@
       sendResponse({
         ...status,
         isDialogOpen,
-        isRunning
+        isRunning: isRunning && activeMode === 'capsule'
       });
       return true;
     }
@@ -831,6 +1094,24 @@
     }
 
     if (message.type === 'STOP_DRAW') {
+      isUserStopped = true;
+      sendResponse({ stopped: true });
+      return true;
+    }
+
+    if (message.type === 'GET_MISSION_STATUS') {
+      sendResponse(getDailyMissionStatus());
+      return true;
+    }
+
+    if (message.type === 'START_MISSION') {
+      const { missionCount } = message.payload || {};
+      executeDailyMissions(Number(missionCount) || 6);
+      sendResponse({ started: true });
+      return true;
+    }
+
+    if (message.type === 'STOP_MISSION') {
       isUserStopped = true;
       sendResponse({ stopped: true });
       return true;
