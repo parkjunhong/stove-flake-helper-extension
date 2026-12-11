@@ -15,10 +15,39 @@
  */
 
 /**
- * 확장 프로그램이 정상 동작하는 대상 URL 접두사입니다.
+ * 확장 프로그램이 동작하는 대상 호스트 오리진입니다.
  * @type {string}
  */
-const TARGET_URL_PREFIX = 'https://reward.onstove.com/ko/event';
+const TARGET_ORIGIN = 'https://reward.onstove.com';
+
+/**
+ * URL을 분석하여 확장 프로그램이 지원하는 페이지 유형을 반환합니다.
+ * - 'capsule': 럭키 캡슐 뽑기 페이지 (https://reward.onstove.com/ko/event)
+ * - 'mission': 데일리 미션 페이지 (https://reward.onstove.com/ko)
+ * - null: 비대상 페이지
+ *
+ * @param {string | undefined} url - 검사할 탭 URL
+ * @returns {'capsule' | 'mission' | null} 지원 페이지 유형
+ */
+const getSupportedPageType = (url) => {
+  if (typeof url !== 'string' || !url) return null;
+
+  try {
+    const parsed = new URL(url);
+    if (parsed.origin !== TARGET_ORIGIN) return null;
+
+    const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    if (pathname === '/ko/event' || pathname.startsWith('/ko/event/')) {
+      return 'capsule';
+    }
+    if (pathname === '/ko') {
+      return 'mission';
+    }
+    return null;
+  } catch (err) {
+    return null;
+  }
+};
 
 /**
  * 활성화 상태(동작 사이트)일 때 적용할 아이콘 세트입니다.
@@ -50,9 +79,14 @@ const DISABLED_ICONS = {
 const updateActionState = (tabId, url) => {
   if (!tabId) return;
 
-  const isTarget = typeof url === 'string' && url.startsWith(TARGET_URL_PREFIX);
+  const pageType = getSupportedPageType(url);
 
-  if (isTarget) {
+  if (pageType) {
+    const title =
+      pageType === 'capsule'
+        ? 'Stove 플레이크 도우미 - 럭키 캡슐 뽑기 (활성화)'
+        : 'Stove 플레이크 도우미 - 데일리 미션 참가하기 (활성화)';
+
     chrome.action.enable(tabId);
     chrome.action.setIcon({
       tabId,
@@ -60,7 +94,7 @@ const updateActionState = (tabId, url) => {
     });
     chrome.action.setTitle({
       tabId,
-      title: "Stove 럭키 캡슐 '한번 더' 뽑기 도우미 (활성화)"
+      title
     });
   } else {
     chrome.action.disable(tabId);
@@ -70,7 +104,7 @@ const updateActionState = (tabId, url) => {
     });
     chrome.action.setTitle({
       tabId,
-      title: "Stove 럭키 캡슐 '한번 더' 뽑기 도우미 (비활성화 - 대상 페이지 아님)"
+      title: 'Stove 플레이크 도우미 (비활성화 - 대상 페이지 아님)'
     });
   }
 };

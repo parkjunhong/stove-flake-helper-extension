@@ -21,7 +21,7 @@
 }
 
 body {
-  width: 320px;
+  width: 350px;
   font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
   background-color: #0f172a;
   color: #f8fafc;
@@ -31,15 +31,14 @@ body {
 .container {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  border-bottom: 1px solid #334155;
-  padding-bottom: 10px;
+  padding-bottom: 4px;
 }
 
 .header h1 {
@@ -55,6 +54,53 @@ body {
   font-weight: 600;
   padding: 3px 8px;
   border-radius: 999px;
+  white-space: nowrap;
+}
+
+.tablist {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid #334155;
+}
+
+.tab-btn {
+  flex: 1;
+  position: relative;
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s;
+}
+
+.tab-btn:hover {
+  color: #e2e8f0;
+}
+
+.tab-btn:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: -2px;
+  border-radius: 6px 6px 0 0;
+}
+
+.tab-btn[aria-selected="true"] {
+  color: #60a5fa;
+}
+
+.tab-btn[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px 0;
+  border-block-end: 2.5px solid #3b82f6;
+}
+
+.tabpanel[hidden] {
+  display: none;
 }
 
 .notice {
@@ -65,6 +111,7 @@ body {
   border-radius: 8px;
   font-size: 13px;
   line-height: 1.5;
+  word-break: keep-all;
 }
 
 .hidden {
@@ -84,12 +131,22 @@ body {
   color: #cbd5e1;
   display: flex;
   justify-content: space-between;
+  align-items: center;
 }
 
 .hint {
   font-weight: 400;
   color: #94a3b8;
   font-size: 12px;
+}
+
+.helper-note {
+  font-size: 11.5px;
+  color: #94a3b8;
+  line-height: 1.45;
+  margin-top: -4px;
+  margin-bottom: 12px;
+  word-break: keep-all;
 }
 
 .radio-group {
@@ -143,6 +200,7 @@ input[type="number"]:focus {
   color: #e2e8f0;
   line-height: 1.4;
   margin-bottom: 12px;
+  word-break: keep-all;
 }
 
 .actions {
@@ -158,12 +216,17 @@ input[type="number"]:focus {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.15s;
+  transition: opacity 0.15s, background-color 0.15s;
 }
 
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.btn-block {
+  width: 100%;
+  margin-top: 10px;
 }
 
 .btn-primary {
@@ -173,6 +236,16 @@ input[type="number"]:focus {
 
 .btn-primary:hover:not(:disabled) {
   background-color: #1d4ed8;
+}
+
+.btn-secondary {
+  background-color: #1e293b;
+  border: 1px solid #475569;
+  color: #e2e8f0;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background-color: #334155;
 }
 
 .btn-danger {
