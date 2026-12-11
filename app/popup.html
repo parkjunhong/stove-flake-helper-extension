@@ -18,50 +18,94 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Stove '한번 더' 뽑기 도우미</title>
+  <title>Stove 플레이크 도우미</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <div class="container">
     <header class="header">
-      <h1>Stove 럭키 캡슐 도우미</h1>
+      <h1>Stove 플레이크 도우미</h1>
       <span class="badge" id="dailyStatusBadge">확인 중...</span>
     </header>
 
-    <div id="unsupportedView" class="notice hidden">
-      <p><strong>https://reward.onstove.com/ko/event</strong> 페이지에 로그인한 상태에서 실행해 주세요.</p>
+    <div class="tablist" role="tablist" aria-label="기능 선택">
+      <button type="button" role="tab" id="tabCapsule" class="tab-btn" aria-selected="true" tabindex="0">
+        럭키 캡슐 뽑기
+      </button>
+      <button type="button" role="tab" id="tabMission" class="tab-btn" aria-selected="false" tabindex="-1">
+        데일리 미션 참가하기
+      </button>
     </div>
 
-    <div id="mainView">
-      <div class="form-group">
-        <label class="label">뽑기 금액 선택</label>
-        <div class="radio-group">
-          <label class="radio-card">
-            <input type="radio" name="drawAmount" value="100" checked>
-            <span>100 플레이크</span>
+    <!-- 탭 1: 럭키 캡슐 뽑기 (https://reward.onstove.com/ko/event) -->
+    <div id="panelCapsule" class="tabpanel" role="tabpanel" aria-labelledby="tabCapsule">
+      <div id="capsuleUnsupportedView" class="notice hidden">
+        <p><strong>https://reward.onstove.com/ko/event</strong> 페이지에 로그인한 상태에서 실행해 주세요.</p>
+        <button type="button" id="goCapsulePageBtn" class="btn btn-secondary btn-block">캡슐 뽑기 페이지로 이동</button>
+      </div>
+
+      <div id="capsuleMainView">
+        <div class="form-group">
+          <label class="label">뽑기 금액 선택</label>
+          <div class="radio-group">
+            <label class="radio-card">
+              <input type="radio" name="drawAmount" value="100" checked>
+              <span>100 플레이크</span>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="drawAmount" value="1000">
+              <span>1,000 플레이크</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="label" for="retryCountInput">
+            '한번 더' 실행 횟수
+            <span class="hint" id="maxHint">(최대 29회)</span>
           </label>
-          <label class="radio-card">
-            <input type="radio" name="drawAmount" value="1000">
-            <span>1,000 플레이크</span>
-          </label>
+          <input type="number" id="retryCountInput" min="0" max="29" value="29">
+        </div>
+
+        <div class="status-box" id="statusMessage">
+          대기 중입니다. 옵션을 확인 후 시작을 눌러주세요.
+        </div>
+
+        <div class="actions">
+          <button type="button" id="startBtn" class="btn btn-primary">'한번 더' 뽑기 시작</button>
+          <button type="button" id="stopBtn" class="btn btn-danger" disabled>중단</button>
         </div>
       </div>
+    </div>
 
-      <div class="form-group">
-        <label class="label" for="retryCountInput">
-          '한번 더' 실행 횟수
-          <span class="hint" id="maxHint">(최대 29회)</span>
-        </label>
-        <input type="number" id="retryCountInput" min="0" max="29" value="29">
+    <!-- 탭 2: 데일리 미션 참가하기 (https://reward.onstove.com/ko) -->
+    <div id="panelMission" class="tabpanel" role="tabpanel" aria-labelledby="tabMission" hidden>
+      <div id="missionUnsupportedView" class="notice hidden">
+        <p><strong>https://reward.onstove.com/ko</strong> 페이지에 로그인한 상태에서 실행해 주세요.</p>
+        <button type="button" id="goMissionPageBtn" class="btn btn-secondary btn-block">데일리 미션 페이지로 이동</button>
       </div>
 
-      <div class="status-box" id="statusMessage">
-        대기 중입니다. 옵션을 확인 후 시작을 눌러주세요.
-      </div>
+      <div id="missionMainView">
+        <div class="form-group">
+          <label class="label" for="missionCountInput">
+            클릭할 '미션하기' 개수
+            <span class="hint" id="missionDetectHint">(감지 중...)</span>
+          </label>
+          <input type="number" id="missionCountInput" min="1" max="30" value="6">
+        </div>
 
-      <div class="actions">
-        <button type="button" id="startBtn" class="btn btn-primary">'한번 더' 뽑기 시작</button>
-        <button type="button" id="stopBtn" class="btn btn-danger" disabled>중단</button>
+        <p class="helper-note">
+          목록 상단부터 설정한 개수만큼 '미션하기' 버튼을 1초 간격으로 클릭합니다.
+        </p>
+
+        <div class="status-box" id="missionStatusMessage">
+          대기 중입니다. 개수를 확인 후 미션시작을 눌러주세요.
+        </div>
+
+        <div class="actions">
+          <button type="button" id="startMissionBtn" class="btn btn-primary">미션시작</button>
+          <button type="button" id="stopMissionBtn" class="btn btn-danger" disabled>중단</button>
+        </div>
       </div>
     </div>
   </div>
