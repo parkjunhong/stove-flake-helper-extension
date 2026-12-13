@@ -12,6 +12,10 @@
 - **팝업 옵션 UI 추가**:
   - `데일리 미션 참가하기` 탭에 **`미션 후 '받기' 이어서 클릭`** 및 **`열린 새 창·대화창 정리하기`** 체크박스(기본 선택)와 `'받기'` 감지 수 힌트를 추가했습니다.
 
+### 🐛 버그 수정 (Bug Fixes)
+- **`background.js` `No tab with id` 미처리 Promise 오류 해결**:
+  - 탭이 닫히거나 프리렌더링 탭이 소멸되는 시점에 `chrome.action.*` 비동기 호출이 reject되며 확장 프로그램 오류 탭에 기록되던 문제를 `async/await` + `try/catch` 및 유효 `tabId` 가드로 완전히 차단했습니다.
+
 ### ⚙️ 설정 및 패키징 (Configuration & Build)
 - `app/manifest.json`: 버전 `1.4.0` 상향, 서비스 워커 세션 상태 영속을 위한 `storage` 권한 추가.
 - `v1.4.0` 정식 릴리스 압축 파일(`stove-flake-helper-extension-v1.4.0.zip`) 빌드 및 배포.

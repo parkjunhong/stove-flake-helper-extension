@@ -281,41 +281,42 @@ const DISABLED_ICONS = {
 
 /**
  * 탭의 URL에 따라 확장 프로그램 아이콘 및 활성 상태를 동적으로 갱신합니다.
+ * 탭이 닫히거나 프리렌더링 탭이 소멸되는 시점에 발생하는 'No tab with id' 오류를 안전하게 방어합니다.
  *
  * @param {number} tabId - 대상 탭 식별자
  * @param {string | undefined} url - 대상 탭의 현재 URL
- * @returns {void}
+ * @returns {Promise<void>}
+ * @async
  */
-const updateActionState = (tabId, url) => {
-  if (!tabId) return;
+const updateActionState = async (tabId, url) => {
+  if (!tabId || tabId < 0) return;
 
   const pageType = getSupportedPageType(url);
 
-  if (pageType) {
-    const title =
-      pageType === 'capsule'
-        ? 'Stove 플레이크 도우미 - 럭키 캡슐 뽑기 (활성화)'
-        : 'Stove 플레이크 도우미 - 데일리 미션 참가하기 (활성화)';
+  try {
+    if (pageType) {
+      const title =
+        pageType === 'capsule'
+          ? 'Stove 플레이크 도우미 - 럭키 캡슐 뽑기 (활성화)'
+          : 'Stove 플레이크 도우미 - 데일리 미션 참가하기 (활성화)';
 
-    chrome.action.enable(tabId);
-    chrome.action.setIcon({
-      tabId,
-      path: ACTIVE_ICONS
-    });
-    chrome.action.setTitle({
-      tabId,
-      title
-    });
-  } else {
-    chrome.action.disable(tabId);
-    chrome.action.setIcon({
-      tabId,
-      path: DISABLED_ICONS
-    });
-    chrome.action.setTitle({
-      tabId,
-      title: 'Stove 플레이크 도우미 (비활성화 - 대상 페이지 아님)'
-    });
+      await Promise.all([
+        chrome.action.enable(tabId),
+        chrome.action.setIcon({ tabId, path: ACTIVE_ICONS }),
+        chrome.action.setTitle({ tabId, title })
+      ]);
+    } else {
+      await Promise.all([
+        chrome.action.disable(tabId),
+        chrome.action.setIcon({ tabId, path: DISABLED_ICONS }),
+        chrome.action.setTitle({
+          tabId,
+          title: 'Stove 플레이크 도우미 (비활성화 - 대상 페이지 아님)'
+        })
+      ]);
+    }
+  } catch (err) {
+    // 탭이 이미 닫혔거나 소멸된 경우('No tab with id') 등 안전하게 무시
   }
 };
 
@@ -341,7 +342,7 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 // 2. 탭 URL 변경 및 로드 완료 감지 리스너
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.url || changeInfo.status === 'complete') {
-    updateActionState(tabId, tab.url || changeInfo.url);
+    await updateActionState(tabId, tab.url || changeInfo.url);
   }
 
   // 추적 중인 미션 새 탭이 시스템 페이지로 이동했으면 추적 해제, 로드 완료 시 안정화 대기 후 닫기
@@ -408,7 +409,7 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
   try {
     const tab = await chrome.tabs.get(activeInfo.tabId);
     if (tab) {
-      updateActionState(tab.id, tab.url);
+      await updateActionState(tab.id, tab.url);
     }
   } catch (err) {
     // 탭이 닫히는 중이거나 접근 불가한 경우 무시
@@ -422,7 +423,7 @@ chrome.runtime.onInstalled.addListener(async () => {
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
       if (tab.id) {
-        updateActionState(tab.id, tab.url);
+        await updateActionState(tab.id, tab.url);
       }
     }
   } catch (err) {}
@@ -435,7 +436,7 @@ chrome.runtime.onStartup.addListener(async () => {
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
       if (tab.id) {
-        updateActionState(tab.id, tab.url);
+        await updateActionState(tab.id, tab.url);
       }
     }
   } catch (err) {}
