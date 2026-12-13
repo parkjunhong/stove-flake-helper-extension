@@ -1,5 +1,18 @@
 # Stove 플레이크 도우미 변경 이력 (History)
 
+## [v1.4.1] - 2026-12-13
+
+### 🐛 버그 수정 (Bug Fixes)
+- **`Unchecked runtime.lastError: No tab with id` 오류 완전 해결 (`background.js`)**:
+  - Chrome MV3 `chrome.action.setIcon` 등 비동기 바인딩에서 탭이 닫힐 때 발생하던 `Unchecked runtime.lastError` 경고를 차단하기 위해 `chrome.action.*` / `chrome.tabs.*` / `chrome.windows.update` 호출을 공식 콜백 기반 래퍼(`safeChromeCall`)로 전환하여 `chrome.runtime.lastError`를 명시적으로 소비하도록 수정했습니다.
+  - 첫 번째 API 호출 실패 시 후속 `setIcon`/`setTitle`을 즉시 건너뛰고, 미션 실행 세션 중 곧 닫힐 추적 탭에 대한 불필요한 아이콘 갱신을 생략합니다.
+
+### ⚙️ 설정 및 패키징 (Configuration & Build)
+- `app/manifest.json`: 버전 `1.4.1` 패치 상향.
+- `v1.4.1` 정식 릴리스 압축 파일(`stove-flake-helper-extension-v1.4.1.zip`) 빌드 및 배포.
+
+---
+
 ## [v1.4.0] - 2026-12-13
 
 ### ✨ 신규 기능 및 개선 (New Features & Improvements)
