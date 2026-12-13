@@ -235,12 +235,13 @@ const syncPopupWithPageStatus = (status) => {
 /**
  * 콘텐츠 스크립트로부터 받은 데일리 미션 현황 데이터를 기반으로 미션 탭 UI를 동기화합니다.
  *
- * @param {{ completed: number | null, total: number | null, availableCount: number, isRunning: boolean }} status - 데일리 미션 상태 정보
+ * @param {{ completed: number | null, total: number | null, availableCount: number, claimableCount?: number, isRunning: boolean }} status - 데일리 미션 상태 정보
  * @param {boolean} [preserveStatusMessage=false] - 기존 완료/중단 상태 메시지 유지 여부
  * @returns {void}
  */
 const syncMissionTabWithPageStatus = (status, preserveStatusMessage = false) => {
   const detectHint = document.getElementById('missionDetectHint');
+  const claimableCount = status.claimableCount || 0;
 
   if (status.completed !== null && status.total !== null) {
     updateHeaderBadge('mission', status.completed + ' / ' + status.total + ' 달성');
@@ -249,13 +250,19 @@ const syncMissionTabWithPageStatus = (status, preserveStatusMessage = false) => 
   }
 
   if (detectHint) {
-    detectHint.textContent = '(현재 ' + status.availableCount + '개 감지)';
+    if (claimableCount > 0) {
+      detectHint.textContent = '(미션 ' + status.availableCount + ' · 받기 ' + claimableCount + ')';
+    } else {
+      detectHint.textContent = '(현재 ' + status.availableCount + '개 감지)';
+    }
   }
 
   toggleMissionButtons(status.isRunning);
 
   if (status.isRunning) {
     setMissionStatusMessage('데일리 미션 참가가 진행 중입니다...', '#10b981');
+  } else if (!preserveStatusMessage && status.availableCount === 0 && claimableCount > 0) {
+    setMissionStatusMessage("완료된 미션의 '받기' 버튼 " + claimableCount + '개가 대기 중입니다.', '#38bdf8');
   } else if (!preserveStatusMessage && status.availableCount === 0) {
     setMissionStatusMessage("클릭 가능한 '미션하기' 버튼이 없습니다.", '#f59e0b');
   }
@@ -443,6 +450,11 @@ const initPopup = async () => {
         return;
       }
 
+      const autoClaimCheckbox = document.getElementById('autoClaimCheckbox');
+      const autoCloseWindowsCheckbox = document.getElementById('autoCloseWindowsCheckbox');
+      const autoClaim = autoClaimCheckbox ? autoClaimCheckbox.checked : true;
+      const autoCloseWindows = autoCloseWindowsCheckbox ? autoCloseWindowsCheckbox.checked : true;
+
       toggleMissionButtons(true);
       setMissionStatusMessage('데일리 미션 참가 명령을 전송했습니다...', '#10b981');
 
@@ -450,7 +462,9 @@ const initPopup = async () => {
         await chrome.tabs.sendMessage(tab.id, {
           type: 'START_MISSION',
           payload: {
-            missionCount
+            missionCount,
+            autoClaim,
+            autoCloseWindows
           }
         });
       } catch (err) {
