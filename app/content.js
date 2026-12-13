@@ -34,6 +34,13 @@
   let isUserStopped = false;
 
   /**
+   * 확장 프로그램이 내부적으로 모달/대화창 닫기를 수행 중인지 나타내는 플래그입니다.
+   * 내부 닫기 동작이 사용자 중단(isUserStopped)으로 오인되지 않도록 보호합니다.
+   * @type {boolean}
+   */
+  let isInternalDialogDismissing = false;
+
+  /**
    * 종료 후 상태 뱃지 제거를 예약하는 타이머 핸들입니다.
    * @type {number | null}
    */
@@ -505,7 +512,7 @@
    * @returns {void}
    */
   const onCloseClick = (event) => {
-    if (!isRunning) return;
+    if (!isRunning || isInternalDialogDismissing) return;
 
     /**
      * 클릭된 요소 기준 가장 가까운 버튼 또는 대화형 태그입니다.
@@ -539,7 +546,7 @@
    * @returns {void}
    */
   const onKeyDown = (event) => {
-    if (!isRunning) return;
+    if (!isRunning || isInternalDialogDismissing) return;
     if (event.key === 'Escape' || event.keyCode === 27) {
       isUserStopped = true;
     }
@@ -818,22 +825,58 @@
   };
 
   /**
-   * 화면에 노출된 활성 상태의 '미션하기' 버튼을 DOM 순서대로 모두 탐색합니다.
-   *
-   * @returns {HTMLElement[]} 클릭 가능한 '미션하기' 버튼 배열
+   * 보상 수령('받기') 버튼으로 인식할 정제 텍스트 집합입니다.
+   * @type {Set<string>}
    */
-  const findMissionButtons = () => {
-    /**
-     * 표준 대화형 태그 후보 목록입니다.
-     * @type {HTMLElement[]}
-     */
-    const interactiveCandidates = Array.from(document.querySelectorAll("button, a, [role='button']"));
+  const CLAIM_BUTTON_TEXTS = new Set(['받기', '보상받기', '플레이크받기', '수령하기']);
+
+  /**
+   * 대화창 내부에서 닫기/확인 동작으로 인식할 버튼 정제 텍스트 집합입니다.
+   * @type {Set<string>}
+   */
+  const DIALOG_CLOSE_TEXTS = new Set(['확인', '닫기', '창닫기', '보상확인', 'ok']);
+
+  /**
+   * 주어진 텍스트가 '받기' 계열 버튼 문구인지 판별합니다.
+   *
+   * @param {string} text - 원본 버튼 텍스트
+   * @returns {boolean} 받기 버튼 여부
+   */
+  const isClaimButtonText = (text) => {
+    return CLAIM_BUTTON_TEXTS.has(cleanText(text));
+  };
+
+  /**
+   * 백그라운드 서비스 워커에 메시지를 안전하게 전송합니다.
+   *
+   * @param {string} type - 메시지 타입
+   * @param {object} [payload] - 전달 데이터
+   * @returns {Promise<any>} 응답 객체 또는 null
+   * @async
+   */
+  const sendBgMessage = async (type, payload) => {
+    try {
+      return await chrome.runtime.sendMessage({ type, payload });
+    } catch (err) {
+      return null;
+    }
+  };
+
+  /**
+   * 지정된 조건 함수를 만족하는 활성 버튼을 DOM 순서대로 모두 탐색합니다.
+   *
+   * @param {(cleanedText: string) => boolean} textPredicate - 정제 텍스트 판별 함수
+   * @param {ParentNode} [root=document] - 탐색 루트 노드
+   * @returns {HTMLElement[]} 클릭 가능한 버튼 배열
+   */
+  const findButtonsByPredicate = (textPredicate, root = document) => {
+    const interactiveCandidates = Array.from(root.querySelectorAll("button, a, [role='button']"));
     const uniqueTargets = [];
     const seen = new Set();
 
     for (const el of interactiveCandidates) {
       if (!isElementVisible(el) || isElementDisabled(el)) continue;
-      if (cleanText(el.innerText || el.textContent) !== '미션하기') continue;
+      if (!textPredicate(cleanText(el.innerText || el.textContent))) continue;
 
       const target = el.closest("button, a, [role='button']") || el;
       if (!seen.has(target)) {
@@ -847,14 +890,13 @@
     }
 
     // 표준 버튼 태그가 아닌 커스텀 요소(div, span)로 구현된 경우 보조 탐색
-    const fallbackCandidates = Array.from(document.querySelectorAll('div, span'));
+    const fallbackCandidates = Array.from(root.querySelectorAll('div, span'));
     for (const el of fallbackCandidates) {
       if (!isElementVisible(el) || isElementDisabled(el)) continue;
-      if (cleanText(el.innerText || el.textContent) !== '미션하기') continue;
+      if (!textPredicate(cleanText(el.innerText || el.textContent))) continue;
 
-      // 동일 텍스트를 가진 자식이 있는 상위 래퍼는 제외하고 최하위 요소만 선택
-      const hasMatchingChild = Array.from(el.children).some(
-        (child) => cleanText(child.innerText || child.textContent) === '미션하기'
+      const hasMatchingChild = Array.from(el.children).some((child) =>
+        textPredicate(cleanText(child.innerText || child.textContent))
       );
       if (hasMatchingChild) continue;
 
@@ -869,13 +911,31 @@
   };
 
   /**
-   * 미션 버튼이 속한 미션 카드 행의 고유 식별 텍스트 키를 추출합니다.
-   * DOM 리렌더링 발생 시 이미 클릭한 미션을 중복 클릭하지 않도록 보조 식별에 사용합니다.
+   * 화면에 노출된 활성 상태의 '미션하기' 버튼을 DOM 순서대로 모두 탐색합니다.
    *
-   * @param {HTMLElement | null} button - 미션하기 버튼 요소
-   * @returns {string | null} 카드 식별 키 또는 null
+   * @returns {HTMLElement[]} 클릭 가능한 '미션하기' 버튼 배열
    */
-  const getMissionCardKey = (button) => {
+  const findMissionButtons = () => {
+    return findButtonsByPredicate((cleaned) => cleaned === '미션하기');
+  };
+
+  /**
+   * 화면에 노출된 활성 상태의 '받기' 계열 버튼을 DOM 순서대로 모두 탐색합니다.
+   *
+   * @param {ParentNode} [root=document] - 탐색 루트 노드
+   * @returns {HTMLElement[]} 클릭 가능한 '받기' 버튼 배열
+   */
+  const findClaimButtons = (root = document) => {
+    return findButtonsByPredicate((cleaned) => CLAIM_BUTTON_TEXTS.has(cleaned), root);
+  };
+
+  /**
+   * 미션 버튼이 속한 미션 카드 행 컨테이너 요소를 찾습니다.
+   *
+   * @param {HTMLElement | null} button - 미션하기 또는 받기 버튼 요소
+   * @returns {HTMLElement | null} 미션 카드 컨테이너 요소
+   */
+  const getMissionCardElement = (button) => {
     if (!button) return null;
 
     let current = button.parentElement;
@@ -884,7 +944,7 @@
     while (current && current !== document.body && depth < 6) {
       const cleaned = cleanText(current.innerText || current.textContent);
       if (cleaned.length >= 15 && cleaned.length <= 300) {
-        return cleaned.replace(/미션하기/g, '');
+        return current;
       }
       current = current.parentElement;
       depth++;
@@ -894,9 +954,251 @@
   };
 
   /**
-   * 데일리 미션 페이지에서 'N/M 데일리 미션 달성' 현황 및 활성 '미션하기' 버튼 수를 조회합니다.
+   * 미션 버튼이 속한 미션 카드 행의 고유 식별 텍스트 키를 추출합니다.
+   * 버튼 텍스트('미션하기' / '받기')가 전환되어도 동일한 키가 나오도록 끝부분 버튼 텍스트를 분리합니다.
    *
-   * @returns {{ completed: number | null, total: number | null, availableCount: number, isRunning: boolean }} 데일리 미션 상태 객체
+   * @param {HTMLElement | null} button - 미션하기 또는 받기 버튼 요소
+   * @returns {string | null} 카드 식별 키 또는 null
+   */
+  const getMissionCardKey = (button) => {
+    const cardEl = getMissionCardElement(button);
+    if (!cardEl) return null;
+
+    const cardClean = cleanText(cardEl.innerText || cardEl.textContent);
+    const btnClean = cleanText(button?.innerText || button?.textContent);
+
+    if (btnClean && cardClean.endsWith(btnClean)) {
+      return cardClean.slice(0, -btnClean.length);
+    }
+
+    return cardClean.replace(/(미션하기|보상받기|플레이크받기|수령하기|받기|참여완료|미션완료|완료)$/, '');
+  };
+
+  /**
+   * 현재 페이지 내부에 떠 있는 모달/대화창 요소를 탐색합니다.
+   * 상시 고정 위젯(예: 실시간 댓글) 및 상태 뱃지는 제외합니다.
+   *
+   * @returns {HTMLElement[]} 화면에 노출된 모달 대화창 요소 목록
+   */
+  const findVisibleMissionDialogs = () => {
+    const selector =
+      '[role="dialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [class*="dialog" i], [class*="popup" i], [class*="layer" i]';
+    const candidates = Array.from(document.querySelectorAll(selector));
+    const dialogs = [];
+
+    for (const el of candidates) {
+      if (!isElementVisible(el)) continue;
+      if (el.id === 'stove-draw-badge' || el.closest?.('#stove-draw-badge')) continue;
+
+      const textClean = cleanText(el.innerText || el.textContent);
+      // 우측 하단 실시간 댓글 등 상시 플로팅 위젯 제외
+      if (textClean.includes('실시간댓글') && !el.matches?.('[role="dialog"], [aria-modal="true"], dialog[open]')) {
+        continue;
+      }
+
+      const isExplicitDialog = Boolean(el.matches?.('[role="dialog"], [aria-modal="true"], dialog[open]'));
+      if (!isExplicitDialog) {
+        const style = window.getComputedStyle(el);
+        const zIndex = parseInt(style.zIndex, 10);
+        const rect = el.getBoundingClientRect();
+        const isFloatingOverlay =
+          style.position === 'fixed' &&
+          !Number.isNaN(zIndex) &&
+          zIndex >= 100 &&
+          rect.width >= 180 &&
+          rect.height >= 80;
+        if (!isFloatingOverlay) continue;
+      }
+
+      dialogs.push(el);
+    }
+
+    // 중첩된 모달 요소가 함께 잡힌 경우 안쪽(가장 구체적인) 다이얼로그를 우선
+    return dialogs.filter((el) => !dialogs.some((other) => other !== el && el.contains(other)));
+  };
+
+  /**
+   * 모달 대화창 내부에서 닫기 또는 확인 버튼을 찾아 반환합니다.
+   *
+   * @param {HTMLElement} dialogEl - 모달 대화창 요소
+   * @returns {HTMLElement | null} 닫기/확인 버튼 요소 또는 null
+   */
+  const findDialogDismissButton = (dialogEl) => {
+    const buttons = Array.from(dialogEl.querySelectorAll("button, a, [role='button']"));
+    const visibleButtons = buttons.filter((el) => isElementVisible(el) && !isElementDisabled(el));
+
+    // 1순위: 텍스트가 '확인', '닫기', '창닫기' 등인 버튼
+    const byText = visibleButtons.find((el) => {
+      const cleaned = cleanText(el.innerText || el.textContent).toLowerCase();
+      return DIALOG_CLOSE_TEXTS.has(cleaned);
+    });
+    if (byText) return byText;
+
+    // 2순위: aria-label 또는 title이 닫기/close인 아이콘(X) 버튼
+    const byAria = visibleButtons.find((el) => {
+      const aria = cleanText(el.getAttribute('aria-label') || el.getAttribute('title') || '').toLowerCase();
+      return aria === '닫기' || aria === '창닫기' || aria === 'close' || aria.includes('닫기');
+    });
+    if (byAria) return byAria;
+
+    return null;
+  };
+
+  /**
+   * 페이지 내부에 열려 있는 미션 관련 모달/대화창을 안전하게 닫습니다.
+   *
+   * @returns {Promise<number>} 닫은 대화창 개수
+   * @async
+   */
+  const dismissMissionDialogs = async () => {
+    let closedCount = 0;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const dialogs = findVisibleMissionDialogs();
+      if (dialogs.length === 0) break;
+
+      let dismissedInRound = false;
+
+      for (const dialogEl of dialogs) {
+        const dismissBtn = findDialogDismissButton(dialogEl);
+        if (dismissBtn) {
+          isInternalDialogDismissing = true;
+          try {
+            triggerClick(dismissBtn);
+          } finally {
+            isInternalDialogDismissing = false;
+          }
+          closedCount++;
+          dismissedInRound = true;
+        }
+      }
+
+      if (!dismissedInRound) {
+        // 명시적 닫기 버튼이 없는 모달은 Escape 키 이벤트로 안전하게 닫기 시도
+        const topDialog = dialogs[dialogs.length - 1];
+        if (topDialog && topDialog.matches?.('[role="dialog"], [aria-modal="true"], dialog[open]')) {
+          isInternalDialogDismissing = true;
+          try {
+            if (typeof topDialog.close === 'function') {
+              topDialog.close();
+            } else {
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+            }
+          } catch (err) {
+            // 무시
+          } finally {
+            isInternalDialogDismissing = false;
+          }
+          closedCount++;
+        }
+        break;
+      }
+
+      await waitWithCancel(250);
+      if (isUserStopped) break;
+    }
+
+    return closedCount;
+  };
+
+  /**
+   * 추적 중인 미션 대상에 대응하는 활성 '받기' 버튼을 3중 전략으로 탐색합니다.
+   * 1순위: 원래 클릭한 동일 버튼 엘리먼트의 텍스트가 '받기'로 변경된 경우
+   * 2순위: 원래 미션 카드 컨테이너 내부에 새 '받기' 버튼이 렌더링된 경우
+   * 3순위: DOM 리렌더링 후 카드 식별 키가 일치하는 새 '받기' 버튼이 나타난 경우
+   *
+   * @param {{ buttonRef: HTMLElement | null, cardElement: HTMLElement | null, cardKey: string | null }} target - 추적 대상
+   * @param {WeakSet<HTMLElement>} claimedElements - 이미 클릭한 받기 버튼 집합
+   * @returns {HTMLElement | null} 매칭된 '받기' 버튼 또는 null
+   */
+  const resolveClaimButtonForTarget = (target, claimedElements) => {
+    // 1순위: 동일 엘리먼트 텍스트 전환 확인
+    const ref = target.buttonRef;
+    if (
+      ref &&
+      document.contains(ref) &&
+      isElementVisible(ref) &&
+      !isElementDisabled(ref) &&
+      !claimedElements.has(ref) &&
+      isClaimButtonText(ref.innerText || ref.textContent)
+    ) {
+      return ref;
+    }
+
+    // 2순위: 동일 카드 컨테이너 내부 탐색
+    const cardEl = target.cardElement;
+    if (cardEl && document.contains(cardEl)) {
+      const inCard = findClaimButtons(cardEl).find((btn) => !claimedElements.has(btn));
+      if (inCard) return inCard;
+    }
+
+    // 3순위: 전체 문서에서 카드 키 일치 탐색 (리렌더링 대응)
+    if (target.cardKey) {
+      const matched = findClaimButtons().find(
+        (btn) => !claimedElements.has(btn) && getMissionCardKey(btn) === target.cardKey
+      );
+      if (matched) return matched;
+    }
+
+    return null;
+  };
+
+  /**
+   * 추적 대상들 중 하나라도 '받기' 상태로 전환될 때까지 대기합니다.
+   *
+   * @param {Array<{ buttonRef: HTMLElement | null, cardElement: HTMLElement | null, cardKey: string | null, claimed: boolean }>} targets - 추적 대상 목록
+   * @param {WeakSet<HTMLElement>} claimedElements - 이미 수령한 버튼 집합
+   * @param {number} [timeoutMs=4500] - 최대 대기 시간(밀리초)
+   * @returns {Promise<boolean>} 하나라도 준비되면 true, 타임아웃/중단 시 false
+   */
+  const waitForAnyTrackedClaimReady = (targets, claimedElements, timeoutMs = 4500) => {
+    const hasReadyTarget = () =>
+      targets.some((t) => !t.claimed && !!resolveClaimButtonForTarget(t, claimedElements));
+
+    if (hasReadyTarget()) {
+      return Promise.resolve(true);
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        if (observer) observer.disconnect();
+        clearInterval(pollTimer);
+        clearTimeout(timeoutTimer);
+        resolve(result);
+      };
+
+      const check = () => {
+        if (isUserStopped) return done(false);
+        if (hasReadyTarget()) return done(true);
+      };
+
+      let observer = null;
+      if (typeof MutationObserver !== 'undefined' && document.body) {
+        observer = new MutationObserver(check);
+        try {
+          observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true
+          });
+        } catch (err) {
+          observer = null;
+        }
+      }
+
+      const pollTimer = setInterval(check, 250);
+      const timeoutTimer = setTimeout(() => done(false), timeoutMs);
+    });
+  };
+
+  /**
+   * 데일리 미션 페이지에서 'N/M 데일리 미션 달성' 현황 및 활성 '미션하기'/'받기' 버튼 수를 조회합니다.
+   *
+   * @returns {{ completed: number | null, total: number | null, availableCount: number, claimableCount: number, isRunning: boolean }} 데일리 미션 상태 객체
    */
   const getDailyMissionStatus = () => {
     const bodyText = document.body.innerText || '';
@@ -905,12 +1207,14 @@
     const match = matchBefore || matchAfter;
 
     const availableCount = findMissionButtons().length;
+    const claimableCount = findClaimButtons().length;
 
     if (match) {
       return {
         completed: parseInt(match[1], 10),
         total: parseInt(match[2], 10),
         availableCount,
+        claimableCount,
         isRunning: isRunning && activeMode === 'mission'
       };
     }
@@ -919,6 +1223,7 @@
       completed: null,
       total: null,
       availableCount,
+      claimableCount,
       isRunning: isRunning && activeMode === 'mission'
     };
   };
@@ -947,36 +1252,91 @@
   };
 
   /**
-   * 데일리 미션 페이지에서 지정된 개수만큼 '미션하기' 버튼을 1초 간격으로 순차 클릭합니다.
+   * 데일리 미션 페이지에서 지정된 개수만큼 '미션하기' 버튼을 1초 간격으로 순차 클릭하고,
+   * 옵션에 따라 새로 열린 창·대화창을 정리한 뒤 클릭한 대상의 '받기' 버튼까지 이어서 클릭합니다.
    *
    * @param {number} targetCount - 클릭할 미션 개수 (기본 6개)
+   * @param {{ autoClaim?: boolean, autoCloseWindows?: boolean }} [options] - 실행 옵션
    * @returns {Promise<void>} 실행 완료 프로미스
    *
    * @async
    */
-  const executeDailyMissions = async (targetCount) => {
+  const executeDailyMissions = async (targetCount, options = {}) => {
     if (isRunning) return;
     isRunning = true;
     activeMode = 'mission';
     isUserStopped = false;
 
     const requestedCount = Math.max(1, Number(targetCount) || 6);
+    const autoClaim = options.autoClaim !== false;
+    const autoCloseWindows = options.autoCloseWindows !== false;
+
+    let missionClickedCount = 0;
+    let claimedCount = 0;
+    let closedDialogsCount = 0;
+    let closedTabsCount = 0;
 
     try {
+      await sendBgMessage('MISSION_SESSION_START', { autoCloseTabs: autoCloseWindows });
+
       const initialButtons = findMissionButtons();
+
+      // '미션하기' 버튼이 없더라도 이미 전환된 '받기' 버튼이 있고 autoClaim이 켜져 있으면 바로 수령 지원
       if (initialButtons.length === 0) {
+        if (autoClaim) {
+          const existingClaimBtns = findClaimButtons().slice(0, requestedCount);
+          if (existingClaimBtns.length > 0) {
+            for (let i = 0; i < existingClaimBtns.length; i++) {
+              if (isUserStopped) {
+                updateStatus('[종료] 보상 받기가 중단되었습니다 (' + claimedCount + '회 완료)', '#2196f3', true, 'mission');
+                return;
+              }
+              const btn = existingClaimBtns[i];
+              if (document.contains(btn) && isElementVisible(btn) && !isElementDisabled(btn)) {
+                try {
+                  btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                } catch (e) {}
+                triggerClick(btn);
+                claimedCount++;
+                updateStatus(
+                  '[진행 중] 데일리 미션 보상 받기 (' + claimedCount + ' / ' + existingClaimBtns.length + '회)',
+                  '#4caf50',
+                  false,
+                  'mission'
+                );
+                if (autoCloseWindows) {
+                  await waitWithCancel(300);
+                  if (!isUserStopped) {
+                    closedDialogsCount += await dismissMissionDialogs();
+                  }
+                }
+                if (i < existingClaimBtns.length - 1) {
+                  const keep = await waitWithCancel(700);
+                  if (!keep || isUserStopped) {
+                    updateStatus('[종료] 보상 받기가 중단되었습니다 (' + claimedCount + '회 완료)', '#2196f3', true, 'mission');
+                    return;
+                  }
+                }
+              }
+            }
+            updateStatus('[완료] 데일리 미션 보상 ' + claimedCount + '개 받기 완료!', '#2196f3', true, 'mission');
+            return;
+          }
+        }
+
         updateStatus("[종료] 클릭 가능한 '미션하기' 버튼을 찾을 수 없습니다.", '#ff9800', true, 'mission');
         return;
       }
 
+      // === Phase 1: '미션하기' 순차 클릭 & 대상 3중 추적 ===
       const totalToClick = Math.min(requestedCount, initialButtons.length);
       const clickedElements = new WeakSet();
       const clickedCardKeys = new Set();
-      let completed = 0;
+      const trackedTargets = [];
 
       for (let i = 0; i < totalToClick; i++) {
         if (isUserStopped) {
-          updateStatus('[종료] 데일리 미션 참가가 중단되었습니다 (' + completed + '회 완료)', '#2196f3', true, 'mission');
+          updateStatus('[종료] 데일리 미션 참가가 중단되었습니다 (' + missionClickedCount + '회 완료)', '#2196f3', true, 'mission');
           return;
         }
 
@@ -1009,45 +1369,177 @@
           // 스크롤 불가 환경 무시
         }
 
+        const cardElement = getMissionCardElement(targetBtn);
         const cardKey = getMissionCardKey(targetBtn);
         clickedElements.add(targetBtn);
         if (cardKey) {
           clickedCardKeys.add(cardKey);
         }
 
+        trackedTargets.push({
+          buttonRef: targetBtn,
+          cardElement,
+          cardKey,
+          claimed: false
+        });
+
+        await sendBgMessage('MISSION_CLICK_PING');
         triggerClick(targetBtn);
-        completed++;
+        missionClickedCount++;
 
         updateStatus(
-          '[진행 중] 데일리 미션 참가하기 (' + completed + ' / ' + totalToClick + '회)',
+          '[진행 중] 데일리 미션 참가하기 (' + missionClickedCount + ' / ' + totalToClick + '회)',
           '#4caf50',
           false,
           'mission'
         );
 
+        // 미션 클릭 직후 페이지 내 모달/대화창이 나타난 경우 정리
+        if (autoCloseWindows) {
+          const keepAfterClick = await waitWithCancel(250);
+          if (!keepAfterClick || isUserStopped) {
+            updateStatus('[종료] 데일리 미션 참가가 중단되었습니다 (' + missionClickedCount + '회 완료)', '#2196f3', true, 'mission');
+            return;
+          }
+          closedDialogsCount += await dismissMissionDialogs();
+        }
+
         if (i < totalToClick - 1) {
-          const keepGoing = await waitWithCancel(1000);
+          const remainingDelay = autoCloseWindows ? 750 : 1000;
+          const keepGoing = await waitWithCancel(remainingDelay);
           if (!keepGoing || isUserStopped) {
-            updateStatus('[종료] 데일리 미션 참가가 중단되었습니다 (' + completed + '회 완료)', '#2196f3', true, 'mission');
+            updateStatus('[종료] 데일리 미션 참가가 중단되었습니다 (' + missionClickedCount + '회 완료)', '#2196f3', true, 'mission');
             return;
           }
         }
       }
 
-      if (completed < requestedCount) {
-        updateStatus(
-          '[완료] 데일리 미션 ' + completed + '개 클릭 완료 (요청 ' + requestedCount + '개 중 감지 ' + completed + '개)',
-          '#2196f3',
-          true,
-          'mission'
-        );
-      } else {
-        updateStatus('[완료] 데일리 미션 ' + completed + '개 클릭을 모두 완료했습니다!', '#2196f3', true, 'mission');
+      // === Phase 1.5: 새로 열린 미션 탭/팝업 창 정리 및 원래 탭 포커스 복귀 ===
+      if (autoCloseWindows && !isUserStopped) {
+        updateStatus('[정리 중] 열린 미션 창을 정리하고 원래 화면으로 복귀합니다...', '#ff9800', false, 'mission');
+        const waitRes = await sendBgMessage('MISSION_WAIT_AND_CLOSE_TABS', { maxWaitMs: 3500 });
+        if (waitRes && typeof waitRes.closedCount === 'number') {
+          closedTabsCount = waitRes.closedCount;
+        }
+        closedDialogsCount += await dismissMissionDialogs();
       }
+
+      // === Phase 2: 클릭한 대상에 대한 '받기' 이어서 클릭 ===
+      if (autoClaim && !isUserStopped && trackedTargets.length > 0) {
+        updateStatus("[대기 중] 완료된 미션의 '받기' 버튼 전환을 확인합니다...", '#ff9800', false, 'mission');
+
+        const claimedElements = new WeakSet();
+        const claimOnePass = async () => {
+          let claimedInPass = 0;
+
+          for (const target of trackedTargets) {
+            if (isUserStopped) return -1;
+            if (target.claimed) continue;
+
+            const claimBtn = resolveClaimButtonForTarget(target, claimedElements);
+            if (!claimBtn) continue;
+
+            try {
+              claimBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            } catch (e) {}
+
+            claimedElements.add(claimBtn);
+            target.claimed = true;
+            triggerClick(claimBtn);
+            claimedCount++;
+            claimedInPass++;
+
+            updateStatus(
+              "[진행 중] 미션 보상 '받기' 클릭 (" + claimedCount + ' / ' + trackedTargets.length + '회)',
+              '#4caf50',
+              false,
+              'mission'
+            );
+
+            if (autoCloseWindows) {
+              const keepAfterClaim = await waitWithCancel(300);
+              if (!keepAfterClaim || isUserStopped) return -1;
+              closedDialogsCount += await dismissMissionDialogs();
+            }
+
+            const hasMorePending = trackedTargets.some((t) => !t.claimed);
+            if (hasMorePending) {
+              const keepNext = await waitWithCancel(autoCloseWindows ? 500 : 800);
+              if (!keepNext || isUserStopped) return -1;
+            }
+          }
+
+          return claimedInPass;
+        };
+
+        // 1차 전환 대기 및 수령
+        const ready = await waitForAnyTrackedClaimReady(trackedTargets, claimedElements, 4500);
+        if (isUserStopped) {
+          updateStatus(
+            '[종료] 작업이 중단되었습니다 (참가 ' + missionClickedCount + '개, 받기 ' + claimedCount + '개)',
+            '#2196f3',
+            true,
+            'mission'
+          );
+          return;
+        }
+
+        if (ready) {
+          const pass1 = await claimOnePass();
+          if (pass1 === -1 || isUserStopped) {
+            updateStatus(
+              '[종료] 작업이 중단되었습니다 (참가 ' + missionClickedCount + '개, 받기 ' + claimedCount + '개)',
+              '#2196f3',
+              true,
+              'mission'
+            );
+            return;
+          }
+
+          // 네트워크 지연으로 늦게 '받기'로 바뀐 미션이 있다면 1회 재확인 수령
+          const hasRemaining = trackedTargets.some((t) => !t.claimed);
+          if (hasRemaining && !isUserStopped) {
+            const readyRetry = await waitForAnyTrackedClaimReady(trackedTargets, claimedElements, 2000);
+            if (readyRetry && !isUserStopped) {
+              const pass2 = await claimOnePass();
+              if (pass2 === -1 || isUserStopped) {
+                updateStatus(
+                  '[종료] 작업이 중단되었습니다 (참가 ' + missionClickedCount + '개, 받기 ' + claimedCount + '개)',
+                  '#2196f3',
+                  true,
+                  'mission'
+                );
+                return;
+              }
+            }
+          }
+        }
+      }
+
+      // 최종 잔여 창/대화창 정리 및 세션 종료
+      const endRes = await sendBgMessage('MISSION_SESSION_END', { cleanupRemaining: autoCloseWindows });
+      if (endRes && typeof endRes.closedCount === 'number') {
+        closedTabsCount = Math.max(closedTabsCount, endRes.closedCount);
+      }
+      if (autoCloseWindows && !isUserStopped) {
+        closedDialogsCount += await dismissMissionDialogs();
+      }
+
+      const summaryParts = ['참가 ' + missionClickedCount + '개'];
+      if (autoClaim) {
+        summaryParts.push('받기 ' + claimedCount + '개');
+      }
+      const totalCleaned = closedTabsCount + closedDialogsCount;
+      if (autoCloseWindows && totalCleaned > 0) {
+        summaryParts.push('창 정리 ' + totalCleaned + '건');
+      }
+
+      updateStatus('[완료] 데일리 미션 완료 (' + summaryParts.join(' · ') + ')', '#2196f3', true, 'mission');
     } catch (error) {
       console.error(error);
       updateStatus('[오류 발생] ' + (error.message || error), '#f44336', true, 'mission');
     } finally {
+      await sendBgMessage('MISSION_SESSION_END', { cleanupRemaining: autoCloseWindows && !isUserStopped });
       isRunning = false;
       activeMode = null;
       badgeRemoveTimer = setTimeout(() => {
@@ -1105,8 +1597,11 @@
     }
 
     if (message.type === 'START_MISSION') {
-      const { missionCount } = message.payload || {};
-      executeDailyMissions(Number(missionCount) || 6);
+      const { missionCount, autoClaim, autoCloseWindows } = message.payload || {};
+      executeDailyMissions(Number(missionCount) || 6, {
+        autoClaim: autoClaim !== false,
+        autoCloseWindows: autoCloseWindows !== false
+      });
       sendResponse({ started: true });
       return true;
     }
