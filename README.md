@@ -11,7 +11,7 @@
 
 ### 1단계: 프로그램 다운로드
 1. 아래 링크를 클릭하여 최신 버전의 확장 프로그램 압축 파일을 다운로드합니다:
-   - <a href="https://github.com/parkjunhong/stove-flake-helper-extension/releases/latest/download/stove-flake-helper-extension-v1.3.0.zip"><b>📦 [원클릭 즉시 다운로드] stove-flake-helper-extension-v1.3.0.zip</b></a>
+   - <a href="https://github.com/parkjunhong/stove-flake-helper-extension/releases/latest/download/stove-flake-helper-extension-v1.4.0.zip"><b>📦 [원클릭 즉시 다운로드] stove-flake-helper-extension-v1.4.0.zip</b></a>
      > *클릭 시 현재 보고 있는 안내 문서 페이지를 벗어나지 않고 파일이 즉시 다운로드됩니다.*
    - *(이전 버전을 확인하시려면 <a href="https://github.com/parkjunhong/stove-flake-helper-extension/releases">전체 릴리스 목록 ↗</a>을 이용해 주세요. [새 창으로 열기: <b>Ctrl + Shift + 클릭</b>])*
 2. 다운로드한 `stove-flake-helper-extension-v{version}.zip` 파일의 압축을 원하는 폴더에 해제합니다.
@@ -76,8 +76,10 @@
 
 1. 스토브 리워드 데일리 미션 페이지([https://reward.onstove.com/ko](https://reward.onstove.com/ko))에 접속하여 로그인합니다.
 2. 툴바의 **Stove 플레이크 도우미** 아이콘을 클릭하면 **`데일리 미션 참가하기`** 탭이 자동으로 선택됩니다.
-3. 상단 뱃지에서 현재 달성 현황(`N / 9 달성`)과 감지된 `'미션하기'` 버튼 개수를 확인하고, 클릭할 미션 개수(기본 **6개**, 이벤트 구성에 따라 변경 가능)를 입력합니다.
-4. **[미션시작]** 버튼을 클릭하면 목록 상단부터 설정한 개수만큼 **`미션하기`** 버튼을 **1초 간격**으로 순차 클릭합니다.
+3. 상단 뱃지에서 현재 달성 현황(`N / 9 달성`)과 감지된 `'미션하기'` / `'받기'` 버튼 개수를 확인하고, 클릭할 미션 개수(기본 **6개**, 이벤트 구성에 따라 변경 가능)와 옵션을 설정합니다:
+   - **`미션 후 '받기' 이어서 클릭`** (기본 선택): `'미션하기'`를 클릭한 대상의 버튼이 `'받기'`로 전환되면 이어서 순차 클릭하여 보상을 수령합니다.
+   - **`열린 새 창·대화창 정리하기`** (기본 선택): 미션 참가 중 열리는 새 탭·팝업 창은 로드 완료 후 깔끔하게 닫고 원래 미션 탭으로 복귀하며, 페이지 내 안내·보상 완료 대화창도 함께 닫습니다.
+4. **[미션시작]** 버튼을 클릭하면 목록 상단부터 설정한 개수만큼 **`미션하기`** 버튼을 **1초 간격**으로 클릭한 뒤, 열린 창 정리와 **`받기`** 클릭까지 순서대로 진행합니다.
 5. 진행 중 중단하려면 팝업의 **[중단]** 버튼을 누르거나 웹페이지에서 **`Esc`** 키를 누릅니다.
    > **참고**: 방문 미션 클릭 시 새 탭이 열리는 과정에서 브라우저 팝업 차단기가 동작할 경우, 주소창 우측 팝업 차단 아이콘에서 `https://reward.onstove.com`의 팝업을 허용해 주세요.
 
