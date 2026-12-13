@@ -137,6 +137,34 @@ const shouldTrackCreatedTab = (tab, session) => {
 };
 
 /**
+ * Chrome 확장 API를 콜백 방식으로 안전하게 호출하고 chrome.runtime.lastError를 명시적으로 소비합니다.
+ * Chrome MV3의 chrome.action.setIcon 등 비동기 바인딩에서 탭 소멸 시 발생하는
+ * 'Unchecked runtime.lastError: No tab with id' 및 미처리 Promise 오류를 원천 차단합니다.
+ *
+ * @param {object} targetObj - Chrome API 네임스페이스 객체 (예: chrome.action, chrome.tabs)
+ * @param {string} methodName - 호출할 메서드 이름
+ * @param {...any} args - API 전달 인자
+ * @returns {Promise<{ ok: boolean, result: any, error: any }>} 실행 결과 객체
+ */
+const safeChromeCall = (targetObj, methodName, ...args) =>
+  new Promise((resolve) => {
+    const fn = targetObj?.[methodName];
+    if (typeof fn !== 'function') {
+      resolve({ ok: false, result: undefined, error: null });
+      return;
+    }
+
+    try {
+      fn.call(targetObj, ...args, (result) => {
+        const lastError = chrome.runtime?.lastError || null;
+        resolve({ ok: !lastError, result, error: lastError });
+      });
+    } catch (err) {
+      resolve({ ok: false, result: undefined, error: err });
+    }
+  });
+
+/**
  * 원래 데일리 미션 탭으로 포커스를 복귀시킵니다.
  *
  * @param {number} missionTabId - 데일리 미션 탭 ID
@@ -144,16 +172,14 @@ const shouldTrackCreatedTab = (tab, session) => {
  * @async
  */
 const focusMissionTab = async (missionTabId) => {
-  if (!missionTabId) return;
-  try {
-    const tab = await chrome.tabs.get(missionTabId);
-    if (!tab) return;
-    await chrome.tabs.update(missionTabId, { active: true });
-    if (tab.windowId && chrome.windows?.update) {
-      await chrome.windows.update(tab.windowId, { focused: true });
-    }
-  } catch (err) {
-    // 탭이 이미 닫혔거나 접근 불가한 경우 무시
+  if (!missionTabId || missionTabId < 0) return;
+
+  const tabRes = await safeChromeCall(chrome.tabs, 'get', missionTabId);
+  if (!tabRes.ok || !tabRes.result) return;
+
+  await safeChromeCall(chrome.tabs, 'update', missionTabId, { active: true });
+  if (tabRes.result.windowId && chrome.windows?.update) {
+    await safeChromeCall(chrome.windows, 'update', tabRes.result.windowId, { focused: true });
   }
 };
 
@@ -178,11 +204,7 @@ const closeTrackedTab = async (tabId) => {
 
   if (!result.shouldClose) return false;
 
-  try {
-    await chrome.tabs.remove(tabId);
-  } catch (err) {
-    // 사용자가 먼저 닫았거나 이미 종료된 탭인 경우 무시
-  }
+  await safeChromeCall(chrome.tabs, 'remove', tabId);
 
   if (result.missionTabId) {
     await focusMissionTab(result.missionTabId);
@@ -281,7 +303,8 @@ const DISABLED_ICONS = {
 
 /**
  * 탭의 URL에 따라 확장 프로그램 아이콘 및 활성 상태를 동적으로 갱신합니다.
- * 탭이 닫히거나 프리렌더링 탭이 소멸되는 시점에 발생하는 'No tab with id' 오류를 안전하게 방어합니다.
+ * 콜백 기반 safeChromeCall과 조기 종료를 통해 닫힌/소멸된 탭의
+ * 'Unchecked runtime.lastError: No tab with id' 오류를 완전히 차단합니다.
  *
  * @param {number} tabId - 대상 탭 식별자
  * @param {string | undefined} url - 대상 탭의 현재 URL
@@ -291,32 +314,38 @@ const DISABLED_ICONS = {
 const updateActionState = async (tabId, url) => {
   if (!tabId || tabId < 0) return;
 
+  // 미션 실행 세션에서 곧 닫힐 추적 탭은 아이콘/타이틀 갱신을 생략
+  const session = await getMissionSession();
+  if (session?.active && session?.trackedTabs?.[String(tabId)]) {
+    return;
+  }
+
   const pageType = getSupportedPageType(url);
 
-  try {
-    if (pageType) {
-      const title =
-        pageType === 'capsule'
-          ? 'Stove 플레이크 도우미 - 럭키 캡슐 뽑기 (활성화)'
-          : 'Stove 플레이크 도우미 - 데일리 미션 참가하기 (활성화)';
+  if (pageType) {
+    const title =
+      pageType === 'capsule'
+        ? 'Stove 플레이크 도우미 - 럭키 캡슐 뽑기 (활성화)'
+        : 'Stove 플레이크 도우미 - 데일리 미션 참가하기 (활성화)';
 
-      await Promise.all([
-        chrome.action.enable(tabId),
-        chrome.action.setIcon({ tabId, path: ACTIVE_ICONS }),
-        chrome.action.setTitle({ tabId, title })
-      ]);
-    } else {
-      await Promise.all([
-        chrome.action.disable(tabId),
-        chrome.action.setIcon({ tabId, path: DISABLED_ICONS }),
-        chrome.action.setTitle({
-          tabId,
-          title: 'Stove 플레이크 도우미 (비활성화 - 대상 페이지 아님)'
-        })
-      ]);
-    }
-  } catch (err) {
-    // 탭이 이미 닫혔거나 소멸된 경우('No tab with id') 등 안전하게 무시
+    const enableRes = await safeChromeCall(chrome.action, 'enable', tabId);
+    if (!enableRes.ok) return;
+
+    const iconRes = await safeChromeCall(chrome.action, 'setIcon', { tabId, path: ACTIVE_ICONS });
+    if (!iconRes.ok) return;
+
+    await safeChromeCall(chrome.action, 'setTitle', { tabId, title });
+  } else {
+    const disableRes = await safeChromeCall(chrome.action, 'disable', tabId);
+    if (!disableRes.ok) return;
+
+    const iconRes = await safeChromeCall(chrome.action, 'setIcon', { tabId, path: DISABLED_ICONS });
+    if (!iconRes.ok) return;
+
+    await safeChromeCall(chrome.action, 'setTitle', {
+      tabId,
+      title: 'Stove 플레이크 도우미 (비활성화 - 대상 페이지 아님)'
+    });
   }
 };
 
@@ -406,40 +435,36 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 
 // 4. 활성 탭 전환 감지 리스너
 chrome.tabs.onActivated.addListener(async (activeInfo) => {
-  try {
-    const tab = await chrome.tabs.get(activeInfo.tabId);
-    if (tab) {
-      await updateActionState(tab.id, tab.url);
-    }
-  } catch (err) {
-    // 탭이 닫히는 중이거나 접근 불가한 경우 무시
+  const tabRes = await safeChromeCall(chrome.tabs, 'get', activeInfo.tabId);
+  if (tabRes.ok && tabRes.result) {
+    await updateActionState(tabRes.result.id, tabRes.result.url);
   }
 });
 
 // 5. 확장 프로그램 설치 시 모든 기존 탭 상태 초기화
 chrome.runtime.onInstalled.addListener(async () => {
-  try {
-    await saveMissionSession(null);
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
+  await saveMissionSession(null);
+  const queryRes = await safeChromeCall(chrome.tabs, 'query', {});
+  if (queryRes.ok && Array.isArray(queryRes.result)) {
+    for (const tab of queryRes.result) {
       if (tab.id) {
         await updateActionState(tab.id, tab.url);
       }
     }
-  } catch (err) {}
+  }
 });
 
 // 6. 브라우저 시작 시 모든 기존 탭 상태 초기화
 chrome.runtime.onStartup.addListener(async () => {
-  try {
-    await saveMissionSession(null);
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
+  await saveMissionSession(null);
+  const queryRes = await safeChromeCall(chrome.tabs, 'query', {});
+  if (queryRes.ok && Array.isArray(queryRes.result)) {
+    for (const tab of queryRes.result) {
       if (tab.id) {
         await updateActionState(tab.id, tab.url);
       }
     }
-  } catch (err) {}
+  }
 });
 
 // 7. 콘텐츠 스크립트로부터 데일리 미션 세션 제어 메시지 수신
